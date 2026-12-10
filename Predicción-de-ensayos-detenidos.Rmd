@@ -1,0 +1,226 @@
+---
+title: "Predicción de ensayos detenidos"
+output: 
+  html_document:
+    code_folding: hide
+date: "2026-12-07"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+set.seed(123)
+
+library(tidyverse)
+library(tidymodels)
+
+datos_actual <- read_csv("datos_actual.csv")
+```
+
+## Objetivo
+
+Este es un análisis **predictivo supervisado de clasificación binaria**. A partir
+de los datos del análisis descriptivo, busco responder: 
+**¿se puede predecir si un ensayo clínico será detenido a partir de su fase, tamaño, número de 
+endpoints y características del patrocinador?**
+
+Comparo dos modelos: regresión logística (interpretable) y random forest (más
+flexible).
+
+### Parte 1: Preparar los datos
+
+```{r}
+modelo_datos <- datos_actual %>%
+  filter(enrollment_count > 0) %>%
+  mutate(
+    detenido = factor(if_else(overall_status %in% c("TERMINATED", "SUSPENDED"),
+                              "si", "no"), levels = c("si", "no")),
+    log_enrol = log10(enrollment_count),
+    tiene_ticker = as.integer(!is.na(pit_primary_ticker))
+  ) %>%
+  add_count(lead_sponsor_name, name = "ensayos_patrocinador") %>%
+  select(detenido, phase, log_enrol, primary_endpoint_count,
+         tiene_ticker, ensayos_patrocinador)
+
+glimpse(modelo_datos)
+```
+El modelo solo debe usar información que existiría antes de conocer el resultado. Se excluye why_stopped (solo existe si el ensayo se detuvo, lo que delataría la respuesta) y las columnas administrativas (fechas de reporte, hash, revision_seq). Se filtran los ensayos con 0 participantes, que son retirados antes de empezar: el cero ya revelaría el resultado.
+
+## Parte 2: Exploración orientada al modelo
+
+```{r}
+modelo_datos %>% count(detenido) %>% mutate(porcentaje = n / sum(n))
+
+ggplot(modelo_datos, aes(x = phase, fill = detenido)) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(title = "Proporción de ensayos detenidos por fase", x = "Fase", y = "Proporción") +
+  theme_minimal()
+
+ggplot(modelo_datos, aes(x = detenido, y = log_enrol, fill = detenido)) +
+  geom_boxplot() +
+  labs(title = "Tamaño del ensayo según si fue detenido", x = "Detenido", y = "log10(participantes)") +
+  theme_minimal()
+```
+
+**¿Por qué?:** si una variable no muestra relación con el resultado aquí, difícilmente el modelo la aprovechará. También hay que ver cuántos casos positivos tenemos.
+
+## Parte 3: Separar entrenamiento y prueba
+
+```{r}
+set.seed(123)
+split <- initial_split(modelo_datos, prop = 0.8, strata = detenido)
+train <- training(split)
+test  <- testing(split)
+
+train %>% count(detenido)
+test  %>% count(detenido)
+```
+
+Evaluar con los mismos datos con los que el modelo aprendió infla el resultado. Reservamos 20% que no ve. strata mantiene la proporción de detenidos en ambos grupos.
+
+## Parte 4: Receta de preprocesamiento
+```{r}
+receta <- recipe(detenido ~ ., data = train) %>%
+  step_dummy(all_nominal_predictors()) %>%
+  step_normalize(all_numeric_predictors())
+```
+
+Los modelos necesitan números. phase es texto y se convierte en columnas 0/1 (dummies). Se normalizan las variables numéricas para que ninguna domine por su escala.
+
+## Parte 5: Entrenar dos modelos
+```{r}
+wf_log <- workflow() %>%
+  add_recipe(receta) %>%
+  add_model(logistic_reg() %>% set_engine("glm"))
+
+wf_rf <- wf_log %>%
+  update_model(rand_forest(trees = 500) %>%
+                 set_engine("ranger", importance = "impurity", seed = 123) %>%
+                 set_mode("classification"))
+
+fit_log <- fit(wf_log, data = train)
+fit_rf  <- fit(wf_rf,  data = train)
+```
+
+La logística te dice cómo influye cada variable. El random forest captura relaciones más complejas. Compararlos muestra si la complejidad extra vale la pena.
+
+## Parte 6: Evaluar
+```{r}
+pred_log <- augment(fit_log, test)
+pred_rf  <- augment(fit_rf, test)
+
+auc_log <- roc_auc(pred_log, truth = detenido, .pred_si)$.estimate
+auc_rf  <- roc_auc(pred_rf,  truth = detenido, .pred_si)$.estimate
+mejor     <- if_else(auc_rf > auc_log, "random forest", "regresión logística")
+auc_mejor <- max(auc_log, auc_rf)
+
+c(logistica = auc_log, random_forest = auc_rf)
+
+set.seed(123)
+folds <- vfold_cv(train, v = 5, strata = detenido)
+
+cv_log <- fit_resamples(wf_log, folds, metrics = metric_set(roc_auc))
+cv_rf  <- fit_resamples(wf_rf,  folds, metrics = metric_set(roc_auc))
+
+bind_rows(
+  logistica = collect_metrics(cv_log),
+  random_forest = collect_metrics(cv_rf),
+  .id = "modelo"
+) %>%
+  select(modelo, mean, std_err, n)
+```
+
+Con el 3.5% de positivos, un modelo que siempre responde "no" acierta 96.5% y no sirve. Por eso no se usa accuracy, sino AUC.
+
+## Parte 7: Gráficos especializados
+```{r}
+# Curvas ROC comparadas
+bind_rows(
+  logistica = roc_curve(pred_log, detenido, .pred_si),
+  random_forest = roc_curve(pred_rf, detenido, .pred_si),
+  .id = "modelo"
+) %>%
+  ggplot(aes(x = 1 - specificity, y = sensitivity, color = modelo)) +
+  geom_path(linewidth = 1) +
+  geom_abline(linetype = "dashed") +
+  coord_equal() +
+  labs(title = "Curvas ROC", x = "1 - Especificidad", y = "Sensibilidad") +
+  theme_minimal()
+
+# Matriz de confusión (umbral bajo por el desbalance)
+pred_log %>%
+  mutate(clase = factor(if_else(.pred_si > 0.05, "si", "no"), levels = c("si", "no"))) %>%
+  conf_mat(truth = detenido, estimate = clase) %>%
+  autoplot(type = "heatmap")
+
+# Precisión-recall
+pred_log %>% pr_curve(detenido, .pred_si) %>% autoplot()
+```
+
+Cada uno responde algo distinto. La ROC compara la capacidad de separar clases, la matriz de confusión muestra aciertos y errores concretos, y la precisión-recall es más honesta con clases desbalanceadas.
+
+## Parte 8: Interpretación
+```{r}
+# Odds ratios de ser detenido (se invierten porque glm modela el nivel "no")
+or <- fit_log %>%
+  extract_fit_parsnip() %>%
+  tidy(exponentiate = TRUE, conf.int = TRUE) %>%
+  filter(term != "(Intercept)") %>%
+  mutate(
+    estimate_det = 1 / estimate,
+    low_det      = 1 / conf.high,
+    high_det     = 1 / conf.low
+  )
+
+ggplot(or, aes(x = estimate_det, y = term)) +
+  geom_pointrange(aes(xmin = low_det, xmax = high_det)) +
+  geom_vline(xintercept = 1, linetype = "dashed") +
+  scale_x_log10() +
+  labs(title = "Odds ratios de ser detenido (regresión logística)",
+       x = "Odds ratio de ser detenido (escala log)", y = NULL) +
+  theme_minimal()
+
+# Importancia de variables del random forest
+importancia <- extract_fit_engine(fit_rf)$variable.importance
+
+imp_df <- tibble(variable = names(importancia), importancia = importancia)
+
+top_vars <- imp_df %>%
+  arrange(desc(importancia)) %>%
+  slice_head(n = 2) %>%
+  pull(variable)
+
+ggplot(imp_df, aes(x = reorder(variable, importancia), y = importancia)) +
+  geom_col(fill = "steelblue") +
+  coord_flip() +
+  labs(title = "Importancia de variables (random forest)", x = NULL, y = "Importancia") +
+  theme_minimal()
+```
+
+Un modelo que predice pero no se entiende sirve poco. Los odds ratios de la logística dicen cuánto sube o baja el riesgo: mayor a 1 lo aumenta y menor a 1 lo reduce.
+
+## Conclusiones
+
+- Los modelos tienen una capacidad de discriminación modesta: el AUC promedio en
+  validación cruzada fue de **0.75** con la regresión logística y de **0.70** con
+  el random forest. La regresión logística rindió algo mejor, aunque la
+  diferencia es pequeña frente al error de la estimación. En la partición de
+  prueba ambos modelos dieron 0.73, pero con solo 30 casos positivos ese valor
+  puede cambiar bastante con otra partición, por lo que los resultados son
+  inestables.
+- Las variables más influyentes en el random forest fueron **`r top_vars[1]`**
+  y **`r top_vars[2]`**.
+- El modelo sirve para **ordenar los ensayos por riesgo relativo** de ser
+  detenidos, pero no para **predecir con certeza cuáles lo serán**: al haber
+  tan pocos casos positivos, muchas de sus alertas serían falsas alarmas.
+
+## Limitaciones
+
+- Solo hay **`r sum(modelo_datos$detenido == "si")`** casos positivos, así que
+  los resultados son inestables.
+- El tamaño del ensayo es el *actual*: en un ensayo terminado suele ser menor
+  al planeado, lo que filtra información del resultado.
+- Faltan variables relevantes (área terapéutica, fecha de inicio, resultados
+  intermedios).
+- Es predicción, no causalidad: que una fase tenga más detenidos no prueba que
+  la fase cause la cancelación.

@@ -1,0 +1,258 @@
+---
+title: "Análisis de ensayos clínicos"
+output: 
+  html_document:
+    code_folding: hide
+date: "2026-12-06"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Objetivo
+
+Analizar los ensayos clínicos del archivo 'clinical_trials_revisions.csv' para 
+responder: **¿Cómo se distribuyen por fase, estado y patrocinador, y por qué se
+detienen los que terminan antes de tiempo?**
+
+El análisis usa una de las versiones más recientes de cada ensayo.
+
+```{r, message=FALSE, warning=FALSE}
+library(tidyverse)
+```
+
+```{r}
+datos <- read_csv("clinical_trials_revisions.csv")
+```
+
+### Parte 1: Información básica y Limpieza de los datos
+
+El archivo tiene 3,087 registros y 14 columnas. Algunos ensayos aparecen más de
+una vez porque tienen versiones corregidas (AMEND), así que conservé solo la
+versión más reciente de cada uno. Quedan **3,070 ensayos únicos**. los valores faltantes
+se concentran en 'pit_primary_ticker' (patrocinadores sin ticker en bolsa) y en 
+'why_stopped' (solo se llana cuando un ensayo se detiene).
+
+```{r}
+head(datos)
+glimpse(datos)
+
+colSums(is.na(datos))
+
+```
+
+#### ¿Qué ensayos aparecen más de una vez?
+```{r}
+datos %>% count(nct_id) %>% filter(n > 1)
+
+```
+
+#### Generar la versión más reciente de los ensayos
+```{r}
+datos_actual <- datos %>%
+  group_by(nct_id) %>%
+  slice_max(revision_seq, n = 1) %>%
+  ungroup()
+
+nrow(datos_actual)
+```
+
+### Parte 2: Conteos
+
+La mayoría de los ensayos están en fase 3 (1,409) y fase 2 (1,009). Más de la 
+mitad están en reclutamiento (1,584) y solo 408 están completados. Los 
+patrocinadores con más ensayos son Merck (130), Janssen (114) y Roche (110).
+
+#### 1. Ensayos por fase
+```{r}
+datos_actual %>% count(phase, sort = TRUE)
+```
+
+#### 2. Ensayos por estado
+```{r}
+datos_actual %>% count(overall_status, sort = TRUE)
+```
+
+#### 3. Top 10 patrocinadores
+```{r}
+datos_actual %>% count(lead_sponsor_name, sort = TRUE) %>% slice_head(n = 10)
+```
+
+### Parte 3: Agrupar y resumir
+
+Los ensayos de fase 3 tienen una mediana de 400 participantes, contra 112 en
+fase 2. Esto es lo esperado, porque las fases avanzadas validan el tratamiento 
+con muchas más personas. El ensayo más grande es de Roche, con 80,000 participantes, 
+muy por encima del resto.
+
+#### 1 y 2. media de participantes por fase, ordena de mayor a menor.
+```{r}
+datos_actual %>%
+  group_by(phase) %>%
+  summarise(
+    ensayos = n(),
+    mediana_participantes = median(enrollment_count)
+  ) %>%
+  arrange(desc(mediana_participantes))
+```
+
+#### Los 10 ensayos con más participantes
+```{r}
+datos_actual %>%
+  arrange(desc(enrollment_count)) %>%
+  select(nct_id, lead_sponsor_name, phase, enrollment_count) %>%
+  slice_head(n = 10)
+```
+
+### Parte 4: Ensayos detenidos
+
+Hay 102 ensayos terminados antes de tiempo. Agrupé los motivos con palabras
+clave, así que la clasificación es aproximada. La causa más común es la desición
+del patrocinador (54 casos), seguda de eficacia (13) y seguridad (12). Muy pocos
+se detuvieron por problemas de reclutamiento (4).
+
+#### 1. Filtrar los terminados
+```{r}
+terminados <- datos_actual %>% filter(overall_status == "TERMINATED")
+nrow(terminados)
+```
+
+#### 2. Motivos más frecuentes
+```{r}
+terminados %>%
+  count(why_stopped, sort = TRUE)
+```
+
+#### 3. Agrupar los motivos en categorias
+```{r}
+terminados <- terminados %>%
+  mutate(
+    texto = str_to_lower(why_stopped),
+    motivo = case_when(
+      is.na(texto) ~ "Sin motivo",
+      str_detect(texto, "Sponsor|business|strategic|strategy|portafolio|priorit|commercial") ~ "Desición del patrocinador",
+      str_detect(texto, "safety|adverse|toxicity") ~ "Seguridad",
+      str_detect(texto, "efficacy|futility|interim") ~ "Eficacia",
+      str_detect(texto, "recruit|enrol|accrual") ~ "Reclutamiento",
+      TRUE ~ "Otro"
+    )
+  )
+terminados %>% count(motivo, sort = TRUE)
+```
+
+#### Revisar qué quedó en "Otro" para afinar las categorias
+```{r}
+terminados %>% filter(motivo == "Otro") %>% select(why_stopped)
+```
+
+### Parte 5: Empresas tickers
+
+Cerca de la mitad de los ensayos tiene ticker asociado. Las empresas con más
+ensayos son MRK(130), JNJ (118), AZN y PFE (120 cada una). En fase 3 en curso
+(reclutando o activos), PFE y JNJ empatan 62 ensayos.
+
+#### Resumen por ticker
+```{r}
+resumen_tickers <- datos_actual %>%
+  filter(!is.na(pit_primary_ticker)) %>%
+  group_by(pit_primary_ticker) %>%
+  summarise(
+    ensayos = n(),
+    fase3 = sum(phase == "PHASE3"),
+    participantes = sum(enrollment_count)
+  ) %>%
+  arrange(desc(ensayos))
+
+resumen_tickers
+```
+
+#### ¿Quién tiene más ensayos de fase 3 en curso?
+```{r}
+datos_actual %>%
+  filter(
+    !is.na(pit_primary_ticker),
+    phase == "PHASE3",
+    overall_status %in% c("RECRUITING", "ACTIVE_NOT_RECRUITING")
+  ) %>%
+  count(pit_primary_ticker, sort = TRUE) %>%
+  slice_head(n = 10)
+```
+
+### Parte 6: Fechas
+
+La mayoría de los ensayos terminan en 2027 (765), seguidos de 2028 (670) y 2029 
+(426). Esto confima que la mayor parte sigue en curso.
+
+```{r}
+datos_actual %>%
+  mutate(anio = year(primary_completion_date)) %>%
+  count(anio) %>%
+  arrange(desc(n))
+```
+
+### Parte 7: Gráficos
+
+#### **Ensayos por fase:** 
+La fase 3 es la más común, seguida de la fase 2.
+
+```{r}
+ggplot(datos_actual, aes(x = phase)) +
+  geom_bar(fill = "steelblue") +
+  labs(title = "Ensayos por fase", x = "Fase", y = "Cantidad") +
+  theme_minimal()
+```
+
+#### **Distribución de participantes (escala log):** 
+La mayoría de los ensayos son pequeños o medianos, con pocos casos muy grandes 
+que obligan a usar escala logarítmica.
+
+```{r}
+ggplot(datos_actual %>% filter(enrollment_count > 0), aes(x = enrollment_count)) +
+  geom_histogram(bins = 40, fill = "darkgreen") +
+  scale_x_log10() +
+  labs(title = "Distribución de participantes", x = "Participantes (escala log", y = "Ensayos") +
+  theme_minimal()
+```
+
+#### **Estado por fase:** 
+muestra qué proporción de cada fase está en reclutamiento, activa, completada o 
+terminada.
+
+```{r}
+ggplot(datos_actual, aes(x = phase, fill = overall_status)) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(title = "Estado de los ensayos por fase", x = "Fase", y = "Proporción", fill = "Estado") +
+  theme_minimal()
+```
+
+#### **Top 10 patrocinadores:** 
+Las farmacéuticas grandes concentran la mayor parte de los ensayos.
+
+```{r}
+datos_actual %>%
+  count(lead_sponsor_name, sort = TRUE) %>%
+  slice_head(n = 10) %>%
+  ggplot(aes(x = reorder(lead_sponsor_name, n), y = n)) +
+  geom_col(fill = "tomato") +
+  coord_flip() +
+  labs(title = "Top 10 patrocinadores", x = NULL, y = "Ensayos") +
+  theme_minimal()
+```
+
+## Conclusiones
+
+- El archivo contiene **`r nrow(datos_actual)`** ensayos únicos, la mayoría en 
+fase 3 y fase 2.
+- Más de la mitad está en reclutamiento y solo una pequeña parte está
+completada, lo que indica un portafolio muy activo.
+- Los ensayos fase 3 son los más grandes (mediana de 400 participantes).
+- Merck, Janssen y Roche lideran en número de ensayos. Entre las empresas con
+ticker, MRK encabeza el total y PFE y JNJ empatan en fase 3 en curso
+- De los 102 ensayos detenidos, más de la mitad se cancelo por desición del
+patrocinador y no por seguridad o eficacia.
+- La mayoría de los ensayos terminará entre 2027 y 2028.
+
+**Limitaciones:** la clasificación de motivos usa palabras clave y es 
+aproximada, y solo la mitad de los registros tiene ticker.
