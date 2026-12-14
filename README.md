@@ -7,8 +7,8 @@ Proyectos de análisis de datos con R y Python. Cada informe incluye el código,
 | Proyecto | Herramientas | Informe | Código |
 |---|---|---|---|
 | Análisis descriptivo de ensayos clínicos | R, tidyverse, ggplot2, R Markdown | [Ver informe](https://github.com/randymasis12/Portafolio-Datos/blob/3d7e784a6822e33c7772135f908f44f957db8171/Analisis-descriptivo.html) | [.Rmd](https://github.com/randymasis12/Portafolio-Datos/blob/3d7e784a6822e33c7772135f908f44f957db8171/Analisis-descriptivo.Rmd) |
-| Predicción de ensayos clínicos detenidos | R, tidymodels, ranger | [Ver informe](https://randymasis12.github.io/Portafolio-Datos/Predicci%C3%B3n-de-ensayos-detenidos.html) | [.Rmd](Predicción-de-ensayos-detenidos.Rmd) |
-| Detección de fraude en transacciones financieras | Python, pandas, scikit-learn | [Ver informe](https://randymasis12.github.io/Portafolio-Datos/Detecci%C3%B3n-de-fraude.html) | [.ipynb](fraude.ipynb) |
+| Predicción de ensayos clínicos detenidos | R, tidymodels, ranger | [Ver informe](https://github.com/randymasis12/Portafolio-Datos/blob/3d7e784a6822e33c7772135f908f44f957db8171/Prediccio%CC%81n-de-ensayos-detenidos.html) | [.Rmd](https://github.com/randymasis12/Portafolio-Datos/blob/3d7e784a6822e33c7772135f908f44f957db8171/Prediccio%CC%81n-de-ensayos-detenidos.Rmd) |
+| Detección de fraude en transacciones financieras | Python, pandas, scikit-learn | [Ver informe](https://github.com/randymasis12/Portafolio-Datos/blob/3d7e784a6822e33c7772135f908f44f957db8171/Deteccion-de-fraude.html) | [.ipynb](https://github.com/randymasis12/Portafolio-Datos/blob/3d7e784a6822e33c7772135f908f44f957db8171/fraude.ipynb) |
 
 ## Detección de fraude en transacciones financieras
 
