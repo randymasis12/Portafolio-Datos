@@ -59,3 +59,7 @@ Proyectos de análisis de datos con R y Python. Cada informe incluye el código,
 **Limitaciones:** datos sintéticos, solo 77 fraudes en el conjunto de prueba, separación aleatoria (no por fecha) y umbral elegido con el mismo conjunto de prueba.
 
 **Herramientas:** Python, pandas, numpy, matplotlib, seaborn, scikit-learn, Jupyter.
+
+- 📊 **Dashboard interactivo (Tableau Public):** [Ver dashboard](https://public.tableau.com/app/profile/daniel.masis.carrillo/viz/Detecciondefraude/Resume)
+- 📄 **Informe completo (Python):** [Ver informe](https://github.com/randymasis12/Portafolio-Datos/blob/3d7e784a6822e33c7772135f908f44f957db8171/Deteccion-de-fraude.html)
+- 📓 **Notebook:** `fraude.ipynb`
